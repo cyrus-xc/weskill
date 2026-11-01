@@ -21,15 +21,12 @@ function profileString(value) {
   profileKeep.strings.push(p,data);return p;
 }
 function profileValidate(offset,expected) {
-  const entry=profileKeep.main.base.add(offset);
-  for(let i=0;i<expected.length;i++)if(entry.add(i*4).readU32()!==expected[i])
-    throw new Error('Profile entry mismatch at '+offset.toString(16));
-  return entry;
+  return nativeValidate(offset,expected);
 }
 function profileShared(offset,args=[]) {
   const out=Memory.alloc(16);out.writeByteArray(new Uint8Array(16));
   const values=args.slice();while(values.length<4)values.push(ptr(0));
-  profileKeep.sret(...values,out,profileKeep.main.base.add(offset));
+  profileKeep.sret(...values,out,nativeAddress(offset));
   profileKeep.shared.push(out);return out.readPointer();
 }
 function profilePhoneNumbers(record) {
@@ -50,6 +47,7 @@ function profileLabels(record,session) {
   const raw=profileReadString(record.add(0x238).readPointer());
   const ids=raw.split(',').filter(id=>id.length>0);
   if(ids.length===0)return {label_ids:[],labels:[]};
+  if(nativeTarget.frida_arch==='x64')return {label_ids:ids,labels:ids.map(label_id=>({label_id})),label_names_available:false};
   if(profileKeep.labelService===undefined)
     profileKeep.labelService=profileShared(0x603db0c,[session]);
   const service=profileKeep.labelService;
@@ -123,8 +121,8 @@ function profileContacts(ids) {
 rpc.exports={
   prepare(expectedTid,parameters) {
     if(profileState.prepared)throw new Error('Profile task already prepared');
-    if(Process.arch!=='arm64'||Process.pointerSize!==8||
-      !Number.isInteger(expectedTid)||expectedTid<=0)throw new Error('Expected ARM64 executor TID');
+    if(Process.arch!==nativeTarget.frida_arch||Process.pointerSize!==8||
+      !Number.isInteger(expectedTid)||expectedTid<=0)throw new Error('Expected target executor TID');
     if(!parameters||!Array.isArray(parameters.contact_ids)||parameters.contact_ids.length===0||
       parameters.contact_ids.some(id=>typeof id!=='string'||id.length===0||id.includes('\0')))
       throw new Error('Expected contact IDs');
@@ -133,16 +131,13 @@ rpc.exports={
     profileValidate(0x602cd40,[0xa942a40a,0xa900250a,0xb40000c9,0x91002128]);
     profileValidate(0x5faa590,[0xd101c3ff,0xa9057bfd,0xa9064ff4,0x910143fd]);
     profileValidate(0x7547d4c,[0xa9bb7bfd,0xf9000bfc,0xa9025ff8,0xa90357f6]);
-    profileValidate(0x603db0c,[0xd101c3ff,0xa9057bfd,0xa9064ff4,0x910143fd]);
-    const findLabel=profileValidate(0x75fce00,[0xa9bc7bfd,0xa9015ff8,0xa90257f6,0xa9034ff4]);
+    if(nativeTarget.frida_arch==='arm64')profileValidate(0x603db0c,[0xd101c3ff,0xa9057bfd,0xa9064ff4,0x910143fd]);
+    const findLabel=nativeTarget.frida_arch==='arm64'?profileValidate(0x75fce00,[0xa9bc7bfd,0xa9015ff8,0xa90257f6,0xa9034ff4]):null;
     const release=profileValidate(0x735c25c,[0xa9be7bfd,0xf9000bf3,0x910003fd,0xf9400413]);
     const sex=profileValidate(0x5f4a844,[0xb9400408,0x9106400a,0x910b400b,0x51001509]);
-    const helper=bridgeKeepalive.module.enumerateSymbols().find(s=>s.name==='rh_post_x8');
-    if(!helper||helper.address.readU32()!==0xaa0403e8||helper.address.add(4).readU32()!==0xd61f00a0)
-      throw new Error('Native profile sret bridge unavailable');
-    profileKeep.sret=new NativeFunction(helper.address,'void',Array(6).fill('pointer'));
+    profileKeep.sret=nativeSretBridge();
     profileKeep.release=new NativeFunction(release,'void',['pointer']);
-    profileKeep.findLabel=new NativeFunction(findLabel,'pointer',['pointer','pointer']);
+    if(findLabel)profileKeep.findLabel=new NativeFunction(findLabel,'pointer',['pointer','pointer']);
     profileKeep.sex=new NativeFunction(sex,'int',['pointer']);
     profileKeep.task=new NativeCallback(()=>{
       if(profileState.invoked)return;

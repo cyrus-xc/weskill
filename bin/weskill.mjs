@@ -16,7 +16,7 @@ weskill mcp                       Start the stdio MCP server
 weskill service start|status|stop Manage the shared local execution service
 
 Options: --python <path>  --data-dir <path>  --diagnostics
-Native operations: Linux ARM64, supported WeChat build; see README.
+Native operations: Linux ARM64 / x86-64, pinned builds and per-architecture capabilities; see README.
 `;
 
 function copySkills(destination, overwrite) {

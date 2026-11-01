@@ -18,8 +18,8 @@ import threading
 import time
 import uuid
 
-HISTORY_PAGE_SIZE = 200
-MAIN_SHA256 = '71e22a172018bf250b7b70493382bf55024727144eb7f13cf9b312cdf02e5bbc'
+from .targets import ARM64, target_for_digest, validate_native_operation
+
 def valid_chat_id(value):
     return isinstance(value, str) and bool(value.strip()) and '\0' not in value
 
@@ -69,6 +69,7 @@ class ExperimentalBackend:
         os.chmod(self.state_dir, 0o700)
         self._lock = threading.RLock()
         self._session = None
+        self.target = ARM64
         self._binding = None
         self._scripts = []
         from .native_resources import NativeResources
@@ -125,8 +126,14 @@ class ExperimentalBackend:
             raise ValueError('Expected installed WeChat main executable')
         with open(f'/proc/{self.pid}/exe', 'rb') as stream:
             st = os.fstat(stream.fileno())
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != MAIN_SHA256:
-                raise ValueError('Target differs from researched ARM64 build')
+            target = target_for_digest(hashlib.file_digest(stream, 'sha256').hexdigest())
+            if target is None:
+                raise ValueError('Target differs from the recorded ARM64/x86-64 builds')
+            self.target = target
+        from elftools.elf.elffile import ELFFile
+        with self.shim_path.open('rb') as stream:
+            if ELFFile(stream)['e_machine'] != self.target['machine']:
+                raise ValueError('Native shim architecture differs from the WeChat client; rebuild it on this host')
         self._binding = (started, st.st_dev, st.st_ino)
         session = self._attach_session(frida)
         try:
@@ -213,8 +220,8 @@ class ExperimentalBackend:
 
         try:
             session = self._ensure_session()
-            asset = {'search': 'contact_query_agent.js', 'messages': 'message_list_agent.js',
-                     'send': 'send_text_agent.js', 'media': 'media_send_agent.js', 'group': 'group_agent.js', 'mention': 'mention_agent.js',
+            validate_native_operation(self.target, mode, parameters)
+            asset = {'search': 'contact_query_agent.js',                      'send': 'send_text_agent.js', 'media': 'media_send_agent.js', 'group': 'group_agent.js', 'mention': 'mention_agent.js',
                      'friend_profile': 'friend_profile_agent.js', 'friend_remark': 'friend_remark_agent.js',
                      'friend_request': 'friend_request_agent.js', 'emoji_query': 'emoji_query_agent.js', 'emoji_send': 'emoji_send_agent.js',
                      'moments_read': 'moments_read_agent.js', 'moments_publish': 'moments_publish_agent.js'}[mode]
@@ -269,8 +276,7 @@ class ExperimentalBackend:
                 delay = min(1.0,delay*2)
             response['agent_state'] = state
             with event_lock:
-                kind = {'search': 'contact_query_result', 'messages': 'message_list_result',
-                        'send': 'text_send_result', 'media': 'media_send_result', 'group': 'group_result', 'mention': 'text_send_result',
+                kind = {'search': 'contact_query_result',                         'send': 'text_send_result', 'media': 'media_send_result', 'group': 'group_result', 'mention': 'text_send_result',
                         'friend_profile': 'friend_profile_result', 'friend_remark': 'friend_remark_result',
                         'friend_request': 'friend_request_result', 'emoji_query': 'emoji_query_result', 'emoji_send': 'emoji_send_result',
                         'moments_read': 'moments_read_result', 'moments_publish': 'moments_publish_result'}[mode]
@@ -284,7 +290,7 @@ class ExperimentalBackend:
                 # Native message ids are 64-bit JSON numbers; Python parses the
                 # untouched serialization rather than Frida's rounded JS Number.
                 native_result = (json.loads(payload['raw_json'])
-                                 if mode in ('messages', 'media', 'send', 'mention', 'moments_publish') and payload.get('raw_json')
+                                 if mode in ('media', 'send', 'mention', 'moments_publish') and payload.get('raw_json')
                                  else payload.get('result'))
                 if mode == 'moments_publish' and parameters.get('images') and state.get('mediaModelTransfers') != 1:
                     native_result = {'success': False, 'submission_unknown': True,
@@ -384,73 +390,9 @@ class ExperimentalBackend:
             return [ExperimentalBackend._string_message_ids(v) for v in value]
         return value
 
-    def get_messages(self, chat_ids: list[str], limit: int | None = 20,
-                     include_xml: bool = False) -> dict:
-        if not isinstance(chat_ids, list) or not chat_ids or not all(map(valid_chat_id, chat_ids)):
-            raise ValueError('Expected nonempty contact/group IDs')
-        if not valid_limit(limit) or type(include_xml) is not bool:
-            raise ValueError('Limit must be nonnegative or null; include_xml must be boolean')
-        json.dumps(chat_ids, ensure_ascii=False).encode('utf-8')
-        with self._lock, self._ledger_lock():
-            if limit and limit <= HISTORY_PAGE_SIZE:
-                response = self._run('messages', {'chat_ids': chat_ids, 'limit': limit,
-                                                 'include_xml': include_xml})
-                response['result'] = self._string_message_ids(response.get('result'))
-                return response
-            sessions, response, page_count = [], None, 0
-            for chat_id in chat_ids:
-                messages, cursor, page_size, session = [], None, HISTORY_PAGE_SIZE, None
-                while True:
-                    if cursor is not None:
-                        boundary = sum(message.get('create_time') == cursor for message in messages)
-                        page_size = max(page_size, boundary + 1)
-                    parameters = {'chat_ids': [chat_id], 'limit': page_size,
-                                  'include_xml': include_xml}
-                    if cursor is not None:
-                        parameters['end_time'] = cursor
-                    page = self._run('messages', parameters)
-                    page_count += 1
-                    page['result'] = self._string_message_ids(page.get('result'))
-                    if page['status'] != 'client_success':
-                        return page
-                    if response is None:
-                        response = page
-                    returned = (page.get('result') or {}).get('sessions', [])
-                    current = next((item for item in returned if item.get('chat_id') == chat_id), None)
-                    if current is None:
-                        break
-                    if session is None:
-                        session = dict(current)
-                    older = current.get('messages', [])
-                    # Native pages are chronological. Preserve repeated equal messages
-                    # by merging sequence overlap rather than deduplicating by content.
-                    overlap = 0
-                    for count in range(min(len(older), len(messages)), 0, -1):
-                        if older[-count:] == messages[:count]:
-                            overlap = count
-                            break
-                    messages = older[:len(older) - overlap] + messages
-                    if limit and len(messages) >= limit:
-                        messages = messages[-limit:]
-                        break
-                    if len(older) < page_size or not older:
-                        break
-                    oldest = older[0].get('create_time')
-                    if type(oldest) is not int:
-                        raise ValueError('History page has no usable timestamp cursor')
-                    # Overlap the boundary second. A crowded boundary is fetched in
-                    # a larger finite page so equal timestamps cannot drop messages.
-                    page_size = page_size * 2 if cursor == oldest else HISTORY_PAGE_SIZE
-                    cursor = oldest
-                if session is not None:
-                    session['messages'] = messages
-                    sessions.append(session)
-            if response is None:
-                raise RuntimeError('No history response')
-            response['result']['sessions'] = sessions
-            response['history'] = {'requested_limit': limit, 'all_records': not bool(limit),
-                                   'pages': page_count}
-            return response
+    def get_messages(self, chat_ids, limit=20, include_xml=False):
+        from .local_history import read_history
+        return read_history(chat_ids,limit,include_xml)
 
     def send_text(self, recipient: str, text: str, idempotency_key: str) -> dict:
         if not valid_chat_id(recipient):
@@ -671,7 +613,11 @@ class ExperimentalBackend:
     def get_friend_info(self, contact_ids: list[str]) -> dict:
         self._validate_member_ids(contact_ids)
         with self._lock, self._ledger_lock():
-            return self._run('friend_profile', {'contact_ids': contact_ids})
+            response=self._run('friend_profile', {'contact_ids': contact_ids})
+            for contact in (response.get('result') or {}).get('contacts',[]):
+                alias=(contact.get('alias') or '').strip()
+                contact['wechat_id']=alias if alias and alias not in (contact.get('contact_id'),contact.get('username')) else None
+            return response
 
     def list_friend_requests(self, limit: int | None = 20, offset: int = 0,
                              include_contact_status: bool = True) -> dict:
@@ -718,7 +664,7 @@ class ExperimentalBackend:
         return self._operation_write('friend_remark', {'operation': 'set_contact_remark',
             'contact_id': contact_id, 'remark': remark}, idempotency_key)
 
-    def get_group_members(self, group_id: str, refresh: bool = True) -> dict:
+    def get_group_members(self, group_id: str, refresh: bool = False) -> dict:
         self._validate_group_id(group_id)
         if type(refresh) is not bool:
             raise ValueError('Expected a boolean refresh')
@@ -745,7 +691,7 @@ class ExperimentalBackend:
                 result['members'].append(member)
             return dict(response, result=result)
 
-    def get_group_info(self, group_id: str, refresh: bool = True) -> dict:
+    def get_group_info(self, group_id: str, refresh: bool = False) -> dict:
         self._validate_group_id(group_id)
         if type(refresh) is not bool:
             raise ValueError('Expected a boolean refresh')

@@ -4,11 +4,11 @@
 const emojiState={prepared:false,invoked:false,completed:false,destroyed:false,
  invocationCount:0,completionCount:0,errors:[]};
 const emojiKeep={strings:[],shared:[]};
-function emojiValidate(offset,words){const p=emojiKeep.main.base.add(offset);words.forEach((w,i)=>{if(p.add(i*4).readU32()!==w)throw new Error('Sticker entry mismatch at '+offset.toString(16));});return p;}
-function emojiNative(offset,ret,args){return new NativeFunction(emojiKeep.main.base.add(offset),ret,args);}
+function emojiValidate(offset,words){return nativeValidate(offset,words);}
+function emojiNative(offset,ret,args){return new NativeFunction(nativeAddress(offset),ret,args);}
 function emojiRead(p){if(p.isNull())throw new Error('Missing native sticker string');const flag=p.readU8(),n=(flag&1)?p.add(8).readU64().toNumber():flag>>>1;if(!(flag&1)&&n>22)throw new Error('Invalid native sticker short string');if(!Number.isSafeInteger(n)||n<0)throw new Error('Invalid native sticker string length');return n?((flag&1)?p.add(16).readPointer():p.add(1)).readUtf8String(n):'';}
 function emojiString(value){const p=Memory.alloc(24),data=Memory.allocUtf8String(value),n=unescape(encodeURIComponent(value)).length;p.writeByteArray(new Uint8Array(24));if(n<=22){p.writeU8(n*2);p.add(1).writeUtf8String(value);}else{p.writeU64(uint64(Math.ceil((n+1)/16)*16).or(1));p.add(8).writeU64(n);p.add(16).writePointer(data);}emojiKeep.strings.push(p,data);return p;}
-function emojiSret(offset,out,args=[]){const values=args.slice();while(values.length<4)values.push(ptr(0));emojiKeep.sret(...values,out,emojiKeep.main.base.add(offset));}
+function emojiSret(offset,out,args=[]){const values=args.slice();while(values.length<4)values.push(ptr(0));emojiKeep.sret(...values,out,nativeAddress(offset));}
 function emojiShared(offset,args=[]){const out=Memory.alloc(16);out.writeByteArray(new Uint8Array(16));emojiSret(offset,out,args);emojiKeep.shared.push(out);return out.readPointer();}
 function emojiService(){const context=emojiShared(0x5eee0b4);if(context.isNull())throw new Error('No logged-in context');const session=emojiShared(0x602cd40,[context]);if(session.isNull())throw new Error('No logged-in session');const service=emojiShared(0x603c614,[session]);if(service.isNull())throw new Error('No native sticker service');return service;}
 function emojiPath(record,expected=false){
@@ -18,10 +18,11 @@ function emojiPath(record,expected=false){
  const entry=record.readPointer().add(slot).readPointer();
  const offset=entry.sub(emojiKeep.main.base).toUInt32();
  const known=expected?[0x66362d0,0x6637544,0x663ac5c]:[0x66362e4,0x663754c,0x663ac68];
- if(!known.includes(offset))return '';
+ const supported=nativeTarget.frida_arch==='arm64'?known:known.map(x=>(nativeTarget.native_offsets[x]||{}).offset);
+ if(!supported.includes(offset))return '';
  const path=Memory.alloc(24);path.writeByteArray(new Uint8Array(24));
- emojiSret(offset,path,[record]);
- try{if(!expected&&!emojiNative(0x70bc694,'uint',['pointer'])(path))return '';return emojiRead(path);}
+ emojiKeep.sret(record,ptr(0),ptr(0),ptr(0),path,emojiKeep.main.base.add(offset));
+ try{const value=emojiRead(path);if(!expected){const exists=nativeTarget.frida_arch==='arm64'?emojiNative(0x70bc694,'uint',['pointer'])(path):new NativeFunction(Module.getExportByName(null,'access'),'int',['pointer','int'])(Memory.allocUtf8String(value),0)===0;if(!exists)return '';}return value;}
  finally{emojiNative(0x44c6c5c,'void',['pointer'])(path);}
 }
 function emojiMetadata(record,source){
@@ -58,13 +59,14 @@ function emojiSearchPage(parameters,service){
 }
 rpc.exports={prepare(expectedTid,parameters){
  if(emojiState.prepared)throw new Error('Sticker query already prepared');
- if(Process.arch!=='arm64'||Process.pointerSize!==8||!Number.isInteger(expectedTid)||expectedTid<=0)throw new Error('Expected ARM64 executor TID');
+ if(Process.arch!==nativeTarget.frida_arch||Process.pointerSize!==8||!Number.isInteger(expectedTid)||expectedTid<=0)throw new Error('Expected selected executor architecture');
  if(!parameters||!['list_saved_stickers','search_stickers'].includes(parameters.operation))throw new Error('Expected sticker query operation');
  if(parameters.operation==='search_stickers'&&(typeof parameters.keyword!=='string'||!parameters.keyword||parameters.keyword.includes('\0')))throw new Error('Expected sticker search keyword');
  if(parameters.native_cursor!==undefined&&(!Number.isSafeInteger(parameters.native_cursor)||parameters.native_cursor<0||parameters.native_cursor>0xffffffff))throw new Error('Expected native search cursor');
  if(parameters.offset!==undefined&&(!Number.isSafeInteger(parameters.offset)||parameters.offset<0))throw new Error('Expected nonnegative offset');
  if(parameters.limit!==undefined&&parameters.limit!==null&&(!Number.isSafeInteger(parameters.limit)||parameters.limit<0))throw new Error('Expected nonnegative limit or null');
  emojiKeep.main=Process.getModuleByName('wechat');
+ if(nativeTarget.frida_arch==='arm64'){
  emojiValidate(0x66362d0,[0x3944c409,0x91004000,0x7100013f,0x1a9f17e1]);
  emojiValidate(0x66362e4,[0x3944c409,0x91004000,0x7100013f,0x1a9f17e1]);
  emojiValidate(0x663ac5c,[0x91004000,0x52800021,0x142a9ee8,0x91004000]);
@@ -76,8 +78,10 @@ rpc.exports={prepare(expectedTid,parameters){
  emojiValidate(0x4fd044c,[0xa9bd7bfd,0xf9000bf5,0xa9024ff4,0x910003fd]);
  emojiValidate(0x6ea8fe0,[0xa9be7bfd,0xf9000bf3,0x910003fd,0xaa0003f3]);
  emojiValidate(0x6569a04,[0xa9bd7bfd,0xa90157f6,0xa9024ff4,0x910003fd]);
- const helper=bridgeKeepalive.module.enumerateSymbols().find(s=>s.name==='rh_post_x8');if(!helper||helper.address.readU32()!==0xaa0403e8||helper.address.add(4).readU32()!==0xd61f00a0)throw new Error('Native sticker sret bridge unavailable');
- emojiKeep.sret=new NativeFunction(helper.address,'void',Array(6).fill('pointer'));emojiKeep.release=emojiNative(0x735c25c,'void',['pointer']);
+ } else {
+  [0x5eee0b4,0x602cd40,0x603c614,0x6565fdc,0x735c25c,0x66362d0,0x66362e4,0x44c6c5c].forEach(x=>nativeValidate(x,[]));
+ }
+ emojiKeep.sret=nativeSretBridge();emojiKeep.release=emojiNative(0x735c25c,'void',['pointer']);
  emojiKeep.task=new NativeCallback(()=>{if(emojiState.invoked)return;emojiState.invoked=true;emojiState.invocationCount++;
   try{if(Process.getCurrentThreadId()!==expectedTid)throw new Error('Unexpected sticker executor thread');const service=emojiService(),result=parameters.operation==='list_saved_stickers'?emojiSaved(parameters,service):emojiSearchPage(parameters,service);send({kind:'emoji_query_result',result,error:''});emojiState.completionCount++;}
   catch(error){emojiState.errors.push({where:'emoji_query',message:String(error)});}

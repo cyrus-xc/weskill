@@ -2,7 +2,7 @@
 
 ## 推荐：npm
 
-需要 Node.js 22+、Python 3.12+（含 venv）和 GCC。原生业务运行于已适配的 Linux ARM64 微信构建；使用的 Agent 可以是 Codex、Claude Code 或其他支持本机 stdio MCP 的平台。操作系统/微信构建适配见 [兼容性说明](COMPATIBILITY.md)。
+需要 Node.js 22+、Python 3.12+（含 venv）和 GCC。原生业务运行于已适配的 Linux ARM64 或 x86-64 微信构建（能力范围见 [x86-64](X86_64.md)）；使用的 Agent 可以是 Codex、Claude Code 或其他支持本机 stdio MCP 的平台。操作系统/微信构建适配见 [兼容性说明](COMPATIBILITY.md)。
 
 ```bash
 npm install -g weskill

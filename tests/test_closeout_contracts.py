@@ -29,9 +29,9 @@ class DiscoveryContractTests(unittest.IsolatedAsyncioTestCase):
                 _, report = await server.call_tool('get_capabilities', {})
                 self.assertEqual(set(report['available_tools']), set(tools))
                 self.assertEqual(len(report['available_tools']), len(tools))
-                self.assertEqual(report['business_operations_available'], enabled)
+                self.assertFalse(report['business_operations_available'])  # Missing client is not executable.
                 self.assertEqual(report['toolbox_version'], __version__)
-                self.assertEqual(any(item['execution_available'] for item in report['capabilities']), enabled)
+                self.assertFalse(any(item['execution_available'] for item in report['capabilities']))
                 for item in report['capabilities']:
                     self.assertIn(item['status'], report['status_definitions'])
                 self.assertTrue(all(item['execution_available'] is False
@@ -44,7 +44,7 @@ class DiscoveryContractTests(unittest.IsolatedAsyncioTestCase):
         server = create_server(Path('/nonexistent/fixture-client'), backend=object())
         writes = [tool for tool in await server.list_tools()
                   if not tool.annotations.readOnlyHint
-                  and tool.name not in {'ensure_service', 'stop_service'}]
+                  and tool.annotations.openWorldHint]
         self.assertTrue(writes)
         for tool in writes:
             with self.subTest(tool=tool.name):

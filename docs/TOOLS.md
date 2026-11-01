@@ -1,5 +1,7 @@
 # MCP 工具参考
 
+架构范围：ARM64 原有实现与 x86-64 核心路径分别验证，详见 [x86-64 支持矩阵](X86_64.md)。x86-64 不继承本文中 ARM64 专用功能的验证结论。
+
 默认诊断模式提供 `get_client_identity` 与 `get_capabilities`；显式启用原生后端后提供服务控制、消息、好友和群管理工具。工具以 MCP 会话实际返回的 schema 为准。
 
 能力报告中的 `prototype_verified` 表示记录构建内的原生实测，`user_reported` 表示使用者反馈的实测（当前为添加/接受好友），`candidate_runtime` 仅为注册线索，`unverified` 表示尚无可用实现验证。`evidence` 给出具体范围与公开说明；`execution_available` 才表示当前模式是否提供该操作，不代表已经附加或检查了当前客户端健康。
@@ -9,10 +11,13 @@
 | `ensure_service` | 无 | 启动或续期共享服务，空闲一小时退出 |
 | `get_service_status` | 无 | 查询当前服务，不启动已停止服务；请求会续期 |
 | `stop_service` | 无 | 无在途请求时停止服务 |
+| `get_runtime_settings` | 无 | 只读共享队列与日志保留设置，不启动微信 |
+| `configure_runtime` | `cooldown_min_seconds=1`、`cooldown_max_seconds=3`、`requests_per_minute=20`、`log_retention_days=7` | 保存原生队列设置；次数0不限制，等待0–0不等待，后续操作生效 |
+| `cleanup_logs` | 无 | 按保留天数删除本地请求诊断日志；不启动或调用微信，保留动作账本 |
 | `get_client_identity` | 无 | 读取配置的 ELF 架构、SHA256 与 Build ID |
 | `get_capabilities` | 无 | 查询当前模式、可用工具与功能状态 |
 | `search_contacts` | `keywords: string[]`、`limit=10`、`groups_only=false`、`sort_by_time=false` | 搜索联系人；设 `groups_only=true` 搜索群；条数和排序由调用方选择 |
-| `get_messages` | `chat_ids: string[]`、`limit=20`、`include_xml=false` | 批量会话数量不设上限；正整数指定条数，`0` / `null` 拉全部 |
+| `get_messages` | `chat_ids: string[]`、`limit=20`、`include_xml=false` | 只读本机加密数据库与 WAL；默认20，0/null全部；首次从已登录进程只读取得密码并仅缓存在 RAM |
 | `send_text_message` | `recipient_id: string`、`text: string`、`idempotency_key: string` | 向已确认的目标提交一次文本操作 |
 | `send_image` | `recipient_id`、`file_path`、`idempotency_key` | 发送本机图片；私聊与普通群已验证 |
 | `send_file` | `recipient_id`、`file_path`、`idempotency_key` | 发送本机文件；无工具箱大小或扩展名白名单 |
@@ -31,7 +36,7 @@
 {"chat_ids": ["<已确认的 chat_id>"], "limit": 5}
 ```
 
-消息中的 `svr_id` 使用十进制字符串，避免 64 位 ID 经 JavaScript 数值解析后丢失精度。默认返回每会话最近 20 条。任意正整数指定数量，`limit=0` 或 `null` 读取全部本机可读记录；内部按时间分页，处理边界重叠和同秒多条消息。记录按时间顺序返回，客户端没有的远端历史不会凭空补齐。`include_xml=true` 可返回原始 XML。
+消息中的 `svr_id` 使用十进制字符串，避免 64 位 ID 经 JavaScript 数值解析后丢失精度。默认返回每会话最近 20 条。任意正整数指定数量，`limit=0` 或 `null` 读取全部本机可读记录；按会话合并本机消息分片，以服务器 ID 去重；未分配服务器 ID 的记录按分片与本地 ID 区分。记录按时间顺序返回，客户端没有的远端历史不会凭空补齐。`include_xml=true` 可返回原始 XML。
 
 ## 发送
 
@@ -88,13 +93,13 @@ npm 入口 `weskill mcp` 与源码启动器 `scripts/run_local_mcp.py` 均无需
 
 ## 群管理工具
 
-原生模式另提供 `get_group_members`、`get_group_info`、`create_group`、`invite_group_members`、`remove_group_members`、`send_group_mention`、`set_group_announcement`、`pin_group_message`、`set_group_invitation_confirmation`。参数、字段来源及真实验证范围见 [群管理说明](GROUPS.md)。当前开发版本共 32 个工具，默认诊断模式仍为 2 个。
+原生模式另提供 `get_group_members`、`get_group_info`、`create_group`、`invite_group_members`、`remove_group_members`、`send_group_mention`、`set_group_announcement`、`pin_group_message`、`set_group_invitation_confirmation`。参数、字段来源及真实验证范围见 [群管理说明](GROUPS.md)。默认诊断模式仍为 2 个；原生模式的完整工具列表以 MCP 发现结果为准。
 
 ## 好友管理
 
 | 工具 | 参数 | 用途 |
 | --- | --- | --- |
-| `get_friend_info` | `contact_ids: string[]` | 读取可用本地完整联系人记录，不请求远端刷新 |
+| `get_friend_info` | `contact_ids: string[]` | 读取可用本地完整联系人记录，`wechat_id`/`alias` 是公开微信号，`contact_id`/`username` 是内部寻址 ID；公开微信号缺失返回 null，不用内部 ID 代填；不请求远端刷新 |
 | `set_contact_remark` | `contact_id, remark, idempotency_key` | 设置备注；空字符串清除 |
 | `list_friend_requests` | `limit=20, offset=0` | 读取申请记录；0/null为全部；原生状态缺失时保留未知 |
 | `search_new_contact` | `query` | 通过微信原生通道搜索指定微信号等标识，不提交申请 |
@@ -125,12 +130,6 @@ npm 入口 `weskill mcp` 与源码启动器 `scripts/run_local_mcp.py` 均无需
 
 ## 增量事件
 
-`get_events(account_id, cursor=0, limit=100, resume=False)` 通过已有原生查询提供私聊消息与新好友申请的持久化拉取流。`account_id` 是调用者确认的当前登录账号命名空间，不是自动账号识别。首次调用只建立历史基线；后续返回 `events`、`cursor`、`head` 和 `source=native_history_poll`。保存事件后再保存游标；断开和重启后使用原游标继续，重复读取同一游标返回相同已保存事件。`limit=0/null` 返回全部排队事件，没有工具箱条数上限。
+原生定时事件采集已删除：不再提供 `get_events`，不自动扫描联系人、历史记录或好友申请。被动事件源尚未接入。历史查询走本机只读数据库，见 [本机数据读取](LOCAL_DATA.md)。
 
-事件数据保存在本地私有状态目录。该接口不发送消息、不接受申请，不使用鼠标或键盘；轮询前已被删除且未保留本地记录的消息可能无法捕获。好友申请中的未知状态仍是未知状态，不因事件出现就自动认定有效或待接受。
-
-事件轮询会缓存快照与查询容量：会话列表每15秒检查一次，好友申请每60秒一次；重复读游标不会绕过时间表。首次基线不拉取全部历史，后续按新增范围从20条扩展。原生失败将持久暂停，重启不会自动解除；核对客户端后显式传入 `resume=True` 才恢复。遵循 `status`、`pause_reason` 和 `next_poll_seconds`，不要通过快速循环重试。后台申请采集不逐条补查联系人关系，unknown 不代表有效待接受申请。
-
-所有原生操作及历史分页统一限制为每用户任意60秒最多20次，达到额度会等待；状态查询不计入。该额度不是反外挂安全保证。
-
-原生操作共享跨进程互斥锁，操作结束后继续持锁随机1–3秒（失败也冷却），之后才允许下一次原生操作；分页逐页加锁。本机状态查询和缓存读取不等待此锁。20次/滚动60秒额度同时生效。`rate_limit.cooldown_seconds` 记录本次冷却，服务状态返回冷却区间和剩余时间。
+消息读取默认保留49类分享卡片的结构化 `share` 资料（标题、描述、原始分享链接、来源应用、平台及可用的小程序路径），调用方无需开启原始 XML。`include_xml=true` 仍额外返回 `raw_xml`。解析不访问分享页面，不把微信接收时间当作帖子发布时间；没有的字段保持缺失。

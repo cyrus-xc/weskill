@@ -21,8 +21,8 @@ def main():
     args = parser.parse_args()
     if sys.version_info < (3, 12):
         parser.error('Python 3.12+ is required')
-    if not args.diagnostics and (platform.system() != 'Linux' or platform.machine().lower() not in {'aarch64', 'arm64'}):
-        parser.error('Native operations currently require Linux ARM64. Use --diagnostics for ELF diagnostics.')
+    if not args.diagnostics and (platform.system() != 'Linux' or platform.machine().lower() not in {'aarch64', 'arm64', 'x86_64', 'amd64'}):
+        parser.error('Native operations currently require Linux ARM64 or x86-64. Use --diagnostics for ELF diagnostics.')
     args.runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(args.runtime_dir, 0o700)
     marker = args.runtime_dir / ('diagnostics.ready' if args.diagnostics else 'native.ready')

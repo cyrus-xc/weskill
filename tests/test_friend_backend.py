@@ -102,3 +102,14 @@ class FriendBackendTests(unittest.TestCase):
             with self.assertRaises((ValueError, UnicodeError)):
                 backend.get_friend_info(contacts)
         self.assertEqual(backend.calls, [])
+
+
+    def test_public_wechat_id_is_alias_and_never_native_id(self):
+        outcome={'status':'client_success','result':{'contacts':[
+            {'contact_id':'wxid_internal','username':'wxid_internal','alias':'public_wechat'},
+            {'contact_id':'wxid_missing','username':'wxid_missing','alias':''},
+            {'contact_id':'wxid_same','username':'wxid_same','alias':'wxid_same'}]}}
+        backend=StandinBackend(self.directory,outcome)
+        contacts=backend.get_friend_info(['wxid_internal','wxid_missing','wxid_same'])['result']['contacts']
+        self.assertEqual([c['wechat_id'] for c in contacts],['public_wechat',None,None])
+        self.assertEqual(contacts[0]['contact_id'],'wxid_internal')

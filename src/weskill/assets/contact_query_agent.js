@@ -1,10 +1,10 @@
 'use strict';
 
-// Native read-query experiment for the researched ARM64 build only.
+// Native read-query experiment for the selected pinned build.
 // The parent verifies executable SHA-256/PID and runs taskAddress through its
 // native executor on the appropriate application thread. Loading this file or
 // calling prepare() never invokes the adapter. No timeout or unload is scheduled.
-const ADAPTER_OFFSET = 0x6c4c50c;
+const ADAPTER_OFFSET = nativeTarget.adapters.search;
 let FIXED_QUERY;
 const queryState = {
   prepared: false,
@@ -62,15 +62,15 @@ function makeFixedInput(text) {
 }
 
 function validateAdapter() {
-  if (Process.arch !== 'arm64' || Process.pointerSize !== 8) {
-    throw new Error('Expected 64-bit ARM64 process');
+  if (Process.arch !== nativeTarget.frida_arch || Process.pointerSize !== 8) {
+    throw new Error('Expected selected 64-bit client architecture');
   }
   const main = Process.getModuleByName('wechat');
   if (main.size <= ADAPTER_OFFSET + 16) throw new Error('Unexpected main module size');
   const entry = main.base.add(ADAPTER_OFFSET);
-  const expected = [0xd10343ff, 0xa9097bfd, 0xf90053f7, 0xa90b57f6];
+  const expected = nativeTarget.adapter_prologue.match(/../g).map(x => parseInt(x, 16));
   for (let i = 0; i < expected.length; i++) {
-    if (entry.add(i * 4).readU32() !== expected[i]) {
+    if (entry.add(i).readU8() !== expected[i]) {
       throw new Error('Contact adapter prologue mismatch');
     }
   }
@@ -85,10 +85,10 @@ function validateAdapter() {
 function withRequestedLimit(expectedTid, requested, invoke) {
   const nativeLimit = requested;
   if (nativeLimit > 0 && nativeLimit <= 50) return invoke();
-  const entry = queryKeepalive.mainBase.add(0x6c924c8);
-  const expected = [2847570941, 2835443708, 2835507194, 2835570680];
+  const entry = queryKeepalive.mainBase.add(nativeTarget.search_business);
+  const expected = nativeTarget.search_prologue.match(/../g).map(x => parseInt(x, 16));
   expected.forEach((word, i) => {
-    if (entry.add(i * 4).readU32() !== word) throw new Error('Query business prologue mismatch');
+    if (entry.add(i).readU8() !== word) throw new Error('Query business prologue mismatch');
   });
   let applied = false;
   const hook = Interceptor.attach(entry, {

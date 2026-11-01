@@ -7,14 +7,14 @@ import random
 import sqlite3
 import time
 
-LIMIT = 20
+from .runtime_settings import budget_path, read_settings
+
 WINDOW_SECONDS = 60
 
 
 class NativeRequestBudget:
     def __init__(self, path=None, *, clock=time.time, sleep=time.sleep, jitter=random.uniform):
-        state=Path(os.environ.get('XDG_STATE_HOME',Path.home()/'.local/state'))
-        self.path=Path(path) if path is not None else state/'weskill/native-requests.sqlite3'
+        self.path=Path(path) if path is not None else budget_path()
         self.path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
         self.clock=clock
         self.sleep=sleep
@@ -43,9 +43,11 @@ class NativeRequestBudget:
         try:
             fcntl.flock(fd,fcntl.LOCK_EX)
             self._wait_until(self._cooldown())
-            delay=float(self.jitter(1.0,3.0))
-            if not 1.0<=delay<=3.0:
-                raise ValueError('Native cooldown must be between 1 and 3 seconds')
+            settings=read_settings(self.path)
+            low,high=settings['cooldown_min_seconds'],settings['cooldown_max_seconds']
+            delay=float(self.jitter(low,high))
+            if not low<=delay<=high:
+                raise ValueError('Native cooldown is outside the configured range')
             receipt=self.acquire(mode)
             receipt['cooldown_seconds']=round(delay,3)
             try:
@@ -64,6 +66,7 @@ class NativeRequestBudget:
             os.close(fd)
 
     def delay_or_reserve(self, mode):
+        limit=read_settings(self.path)['requests_per_minute']
         with contextlib.closing(sqlite3.connect(self.path,timeout=30,isolation_level=None)) as conn:
             os.chmod(self.path,0o600)
             conn.execute('CREATE TABLE IF NOT EXISTS requests(started REAL NOT NULL,mode TEXT NOT NULL)')
@@ -72,7 +75,7 @@ class NativeRequestBudget:
                 now=self.clock()
                 conn.execute('DELETE FROM requests WHERE started<=?',(now-WINDOW_SECONDS,))
                 count,oldest=conn.execute('SELECT count(*),min(started) FROM requests').fetchone()
-                if count>=LIMIT:
+                if limit and count>=limit:
                     delay=max(0.001,oldest+WINDOW_SECONDS-now)
                 else:
                     conn.execute('INSERT INTO requests VALUES(?,?)',(now,mode))
@@ -88,9 +91,11 @@ class NativeRequestBudget:
         while delay:=self.delay_or_reserve(mode):
             self.sleep(delay)
             waited+=delay
-        return {'limit':LIMIT,'window_seconds':WINDOW_SECONDS,'waited_seconds':round(waited,3)}
+        return {'limit':read_settings(self.path)['requests_per_minute'],'window_seconds':WINDOW_SECONDS,'waited_seconds':round(waited,3)}
 
     def snapshot(self):
+        settings=read_settings(self.path)
+        limit=settings['requests_per_minute']
         rows=[]
         cooldown=0.0
         now=self.clock()
@@ -103,8 +108,8 @@ class NativeRequestBudget:
                     row=conn.execute('SELECT not_before FROM operation_gate WHERE id=1').fetchone()
                     cooldown=max(0,row[0]-now) if row else 0.0
         from collections import Counter
-        return {'limit':LIMIT,'window_seconds':WINDOW_SECONDS,'used':len(rows),
+        return {'limit':limit,'window_seconds':WINDOW_SECONDS,'used':len(rows),
                 'by_mode':dict(Counter(r[1] for r in rows)),
-                'operation_cooldown_seconds':{'min':1,'max':3},
+                'operation_cooldown_seconds':{'min':settings['cooldown_min_seconds'],'max':settings['cooldown_max_seconds']},
                 'cooldown_remaining_seconds':round(cooldown,3),
-                'retry_after_seconds':max(0,min(r[0] for r in rows)+WINDOW_SECONDS-now) if len(rows)>=LIMIT else 0}
+                'retry_after_seconds':max(0,min(r[0] for r in rows)+WINDOW_SECONDS-now) if limit and len(rows)>=limit else 0}

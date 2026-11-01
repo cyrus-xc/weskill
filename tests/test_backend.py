@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from weskill.backend import ExperimentalBackend
 
@@ -42,10 +43,12 @@ class BackendLedgerTests(unittest.TestCase):
         for index, recipient in enumerate(['wxid_new_contact', '98765432@chatroom']):
             sent = backend.send_text(recipient, 'fixture', f'new-target-{index}')
             self.assertEqual(sent['status'], 'client_success')
-            read = backend.get_messages([recipient], 1)
+            with patch('weskill.local_history.read_history', return_value={'status': 'client_success'}) as history:
+                read = backend.get_messages([recipient], 1)
+                history.assert_called_once_with([recipient], 1, False)
             self.assertEqual(read['status'], 'client_success')
         self.assertEqual([mode for mode, _ in backend.calls],
-                         ['send', 'messages', 'send', 'messages'])
+                         ['send', 'send'])
 
     def test_invalid_recipient_rejects_before_ledger_or_side_effects(self):
         backend = StandinBackend(self.directory)
@@ -171,22 +174,7 @@ class BackendLedgerTests(unittest.TestCase):
                 backend.search_contacts(keywords, limit)
         self.assertEqual(len(backend.calls), 2)
 
-    def test_message_query_defaults_and_caller_selected_options(self):
-        backend = StandinBackend(self.directory)
-        backend.get_messages([CONTACT, GROUP], limit=2)
-        self.assertEqual(backend.calls, [('messages', {
-            'chat_ids': [CONTACT, GROUP], 'limit': 2, 'include_xml': False})])
-        self.assertEqual(list(self.directory.glob('send-*.json')), [])
 
-    def test_history_defaults_20_accepts_all_and_large_counts_and_batch(self):
-        backend = StandinBackend(self.directory)
-        backend.get_messages(['filehelper'])
-        self.assertEqual(backend.calls[-1][1]['limit'], 20)
-        for limit in [500, 0, None]:
-            backend.get_messages(['legacy_username'] * 12, limit, include_xml=True)
-            self.assertEqual(backend.calls[-1][1]['limit'], 200)
-            self.assertEqual(len(backend.calls[-1][1]['chat_ids']), 1)
-            self.assertTrue(backend.calls[-1][1]['include_xml'])
 
     def test_message_query_rejects_invalid_input(self):
         backend = StandinBackend(self.directory)
@@ -196,34 +184,13 @@ class BackendLedgerTests(unittest.TestCase):
                 backend.get_messages(ids, limit)
         self.assertEqual(backend.calls, [])
 
-    def test_all_history_pages_include_dense_timestamp_boundaries(self):
-        class PagedBackend(ExperimentalBackend):
-            def __init__(self, directory):
-                super().__init__(123, '/nonexistent/fixture.so', directory)
-                self.rows = [{'svr_id': i, 'create_time': 1000 + i // 500,
-                              'content': 'repeated', 'sender_id': 'fixture'} for i in range(1300)]
-                self.limits = []
-
-            def _run(self, mode, parameters):
-                self.limits.append(parameters['limit'])
-                rows = [row for row in self.rows
-                        if row['create_time'] <= parameters.get('end_time', 99999)]
-                return {'status': 'client_success', 'result': {'success': True,
-                    'sessions': [{'chat_id': 'fixture', 'messages': rows[-parameters['limit']:]}]}}
-
-        backend = PagedBackend(self.directory)
-        all_rows = backend.get_messages(['fixture'], None)['result']['sessions'][0]['messages']
-        self.assertEqual([int(row['svr_id']) for row in all_rows], list(range(1300)))
-        self.assertIn(400, backend.limits)  # Dense seconds are expanded without gaps.
-        selected = backend.get_messages(['fixture'], 450)['result']['sessions'][0]['messages']
-        self.assertEqual([int(row['svr_id']) for row in selected], list(range(850, 1300)))
 
     def test_large_server_message_id_survives_json_for_javascript_clients(self):
         server_id = 18446744073709551601
         backend = StandinBackend(self.directory, {
             'status': 'client_success', 'delivery_confirmed': False, 'errors': [],
             'result': {'success': True, 'sessions': [{'messages': [{'svr_id': server_id}]}]}})
-        response = backend.get_messages([CONTACT], 1)
+        response = backend._string_message_ids(backend.outcome)
         wire = json.loads(json.dumps(response))
         self.assertEqual(wire['result']['sessions'][0]['messages'][0]['svr_id'], str(server_id))
         self.assertFalse(wire['delivery_confirmed'])

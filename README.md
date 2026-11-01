@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-35C7AE"></a>
-  <img alt="Linux ARM64" src="https://img.shields.io/badge/Linux-ARM64-192D38">
+  <img alt="Linux ARM64 / x86-64" src="https://img.shields.io/badge/Linux-ARM64%20%2F%20x86--64-192D38">
   <img alt="Codex / Claude" src="https://img.shields.io/badge/Codex%20%2F%20Claude-Skills-192D38">
   <img alt="Local MCP" src="https://img.shields.io/badge/MCP-local-192D38">
 </p>
@@ -31,7 +31,7 @@ weSkill 让 Agent 直接操作 Linux 原生微信：查找联系人、理解聊�
 >
 > 在指定群发布公告，@两位成员，并把指定消息置顶。
 >
-> 找一个开心的表情发给指定好友，再把这张图发为仅自己可见的朋友圈。
+> 找一个名为“开心”的表情包发给指定好友，再把这张图发为仅自己可见的朋友圈。
 
 | Skill | 职责 |
 | --- | --- |
@@ -43,11 +43,13 @@ weSkill 让 Agent 直接操作 Linux 原生微信：查找联系人、理解聊�
 
 ## 能力目录
 
+ARM64 保留原有能力。新增 x86-64 的联系人搜索、本地历史读取和私聊文字/图片/文件发送，已用 Cyrus 实测；另已在“weskill群管理测试”验证群消息与本地群成员读取，并向 Cyrus 验证系统表情和收藏表情包发送。群成员强制刷新、在线表情搜索、好友管理和朋友圈尚未移植。以下完整目录不代表所有架构均可执行，以 `get_capabilities` 和 [x86-64 验证矩阵](docs/X86_64.md) 为准。
+
 <details>
 <summary><strong>基础与消息 · 搜索、历史、文本、图片、文件</strong></summary>
 
 - **联系人与群搜索**：按关键词、自定义条数和排序查找，支持只搜索群。`search_contacts`
-- **聊天历史**：批量读取会话，默认 20 条；自定义条数，或用 `0` / `null` 读取全部本机可读记录；可返回原始 XML。`get_messages`
+- **聊天历史**：批量读取会话，默认 20 条；自定义条数，或用 `0` / `null` 读取全部本机可读记录；可返回原始 XML；只读本机数据库与 WAL，支持压缩正文和分享卡片。`get_messages`
 - **私聊与群聊文本**：共用原生发送接口。`send_text_message`
 - **本地图片与文件**：按本机路径发送到好友或群。`send_image` / `send_file`
 - **客户端与能力识别**：读取 ELF 架构、SHA-256、Build ID 和当前会话可用能力。`get_client_identity` / `get_capabilities`
@@ -111,7 +113,7 @@ weSkill 让 Agent 直接操作 Linux 原生微信：查找联系人、理解聊�
 
 ## 快速开始
 
-推荐通过 **npm** 安装，一份包包含 CLI、五个 Skill 和 Python 原生执行层。准备 Node.js 22+、Python 3.12+（含 `venv`）与 GCC。原生操作适配 **Linux ARM64、微信 4.1.13.26 的指定构建**；本机微信位于 `/opt/wechat/wechat` 并已登录。构建识别方式见 [兼容性说明](docs/COMPATIBILITY.md)。
+推荐通过 **npm** 安装，一份包包含 CLI、五个 Skill 和 Python 原生执行层。准备 Node.js 22+、Python 3.12+（含 `venv`）与 GCC。原生操作支持 **Linux ARM64 与 x86-64 的指定构建**（各架构能力范围不同）；本机微信位于 `/opt/wechat/wechat` 并已登录。构建识别方式见 [兼容性说明](docs/COMPATIBILITY.md)。
 
 ```bash
 npm install -g weskill

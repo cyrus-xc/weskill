@@ -4,7 +4,7 @@ import platform
 from pathlib import Path
 from typing import Any
 
-from .capabilities import RESEARCH_TARGET
+from .targets import ARM64, TARGETS, target_for_digest, public_target
 
 
 def assess_compatibility(
@@ -22,6 +22,10 @@ def assess_compatibility(
     host_os = platform.system() if host_os is None else host_os
     host_architecture = platform.machine() if host_architecture is None else host_architecture
     identity = identity or {}
+    target = target_for_digest(identity.get('sha256'))
+    recorded = target is not None
+    if target is None:
+        target = next((item for item in TARGETS if item['machine'] == identity.get('machine')), ARM64)
     file_ok = bool(identity) and inspection_error is None
     checks = [
         {"requirement": "client_elf", "satisfied": file_ok,
@@ -30,15 +34,15 @@ def assess_compatibility(
         {"requirement": "host_os", "satisfied": host_os == "Linux",
          "expected": "Linux", "actual": host_os},
         {"requirement": "host_architecture",
-         "satisfied": host_architecture.lower() in {"aarch64", "arm64"},
-         "expected": RESEARCH_TARGET["architecture"], "actual": host_architecture},
+         "satisfied": host_architecture.lower() in ({'aarch64', 'arm64'} if target['architecture'] == 'aarch64' else {'x86_64', 'amd64'}),
+         "expected": target["architecture"], "actual": host_architecture},
         {"requirement": "client_architecture",
-         "satisfied": identity.get("machine") == "EM_AARCH64" and identity.get("elf_class") == 64 if file_ok else None,
-         "expected": {"machine": "EM_AARCH64", "elf_class": 64},
+         "satisfied": identity.get("machine") == target["machine"] and identity.get("elf_class") == 64 if file_ok else None,
+         "expected": {"machine": target["machine"], "elf_class": 64},
          "actual": {"machine": identity.get("machine"), "elf_class": identity.get("elf_class")}},
         {"requirement": "client_sha256",
-         "satisfied": identity.get("sha256") == RESEARCH_TARGET["sha256"] if file_ok else None,
-         "expected": RESEARCH_TARGET["sha256"], "actual": identity.get("sha256")},
+         "satisfied": recorded if file_ok else None,
+         "expected": target["sha256"], "actual": identity.get("sha256")},
         {"requirement": "client_path",
          "satisfied": identity.get("path") == "/opt/wechat/wechat" if file_ok else None,
          "expected": "/opt/wechat/wechat", "actual": identity.get("path")},
@@ -53,7 +57,7 @@ def assess_compatibility(
         "native": {
             "status": "supported" if all(item["satisfied"] is True for item in checks) else "unsupported",
             "scope": "Recorded build and host compatibility only; not runtime readiness or business verification",
-            "research_target": dict(RESEARCH_TARGET),
+            "research_target": public_target(target) if recorded else None,
             "checks": checks,
             "unsupported_reasons": failures,
             "runtime_prerequisites_checked": False,

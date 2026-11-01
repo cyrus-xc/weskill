@@ -93,13 +93,15 @@ class ServiceLifecycleTests(unittest.TestCase):
                 for index, target in enumerate(['wxid_runtime_contact', '98765432@chatroom']):
                     sent = self.backend.send_text(target, 'fixture', f'runtime-{index}')
                     self.assertEqual(sent['status'], 'client_success')
-                    read = self.backend.get_messages([target], 1)
+                    with patch('weskill.local_history.read_history', return_value=outcome) as history:
+                        read = self.backend.get_messages([target], 1)
+                        history.assert_called_once_with([target], 1, False)
                     self.assertEqual(read['status'], 'client_success')
                 replay = self.backend.send_text('wxid_runtime_contact', 'fixture', 'runtime-0')
                 self.assertEqual(replay['status'], 'client_success')
-                self.assertEqual(native.call_count, 4)
+                self.assertEqual(native.call_count, 2)
                 self.assertEqual([call.args[0] for call in native.call_args_list],
-                                 ['send', 'messages', 'send', 'messages'])
+                                 ['send', 'send'])
             finally:
                 server.shutdown()
                 serving.join(2)
@@ -139,7 +141,9 @@ class ServiceLifecycleTests(unittest.TestCase):
             try:
                 sent = self.backend.send_text('filehelper', content, 'large-frame')
                 self.assertEqual(sent['status'], 'client_success')
-                read = self.backend.get_messages(['filehelper'])
+                with patch('weskill.local_history.read_history', return_value=outcome):
+                    read = self.backend.get_messages(['filehelper'])
+                self.assertEqual(read['status'], 'client_success')
                 self.assertEqual(read['result']['sessions'][0]['messages'][0]['content'], content)
             finally:
                 server.shutdown()

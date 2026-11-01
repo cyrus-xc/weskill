@@ -6,8 +6,8 @@
 
 | 工具 | 参数 | 行为 |
 | --- | --- | --- |
-| `get_group_members` | `group_id, refresh=True` | 返回成员 ID、群内昵称、好友资料、群主/管理员角色与本人角色；资料来源单独标注 |
-| `get_group_info` | `group_id, refresh=True` | 返回公告、XML、编辑者、发布时间与邀请确认状态 |
+| `get_group_members` | `group_id, refresh=False` | 返回成员 ID、群内昵称、好友资料、群主/管理员角色与本人角色；资料来源单独标注 |
+| `get_group_info` | `group_id, refresh=False` | 返回公告、XML、编辑者、发布时间与邀请确认状态 |
 | `create_group` | `member_ids, name, idempotency_key` | 原生建群，返回新 `group_id`；名称可传空字符串 |
 | `invite_group_members` | `group_id, member_ids, idempotency_key, mode="invite"` | `invite` 发邀请；`add` 直接添加，由微信决定是否允许 |
 | `remove_group_members` | `group_id, member_ids, idempotency_key` | 将指定成员踢出群，支持多个成员 ID |
@@ -20,7 +20,7 @@
 
 ## 查询来源
 
-群查询默认走客户端原生刷新路径，`refresh=False` 明确选择本地缓存。返回的 `source` 说明资料来源；群资料还返回 `refresh_requested` 与 `refresh_complete`，请求刷新并不冒充已完成刷新。邀请确认值来自客户端联系人缓存中的群类型枚举，由微信同步更新。
+群查询默认 `refresh=False` 读取客户端本地缓存；`refresh=True` 明确请求原生刷新。返回的 `source` 说明资料来源；群资料还返回 `refresh_requested` 与 `refresh_complete`，请求刷新并不冒充已完成刷新。邀请确认值来自客户端联系人缓存中的群类型枚举，由微信同步更新。
 
 成员查询返回当前客户端取得的成员 ID 与角色，不等于完整个人资料。权限最终由微信处理；工具箱不会自动授予管理员。
 
@@ -45,3 +45,5 @@ Linux ARM64 微信 4.1.13.26 的已适配构建，在专用普通测试群完成
 所有操作使用原生服务与现有执行器，没有使用 UI 自动化或新增缓存实验库。大群、企业互通群、公告富媒体与不同客户端构建尚未逐项验证。原始结果、群 ID、联系人 ID 和研究报告仅保存在本地忽略目录。
 
 公告以纯文本为产品范围，富文本不在待办中。邀请模式满足本项目拉人入群需求，直接添加不再作为待办。群成员返回群昵称，并与好友管理共用本地联系人资料查询能力。
+
+群资料与群成员读取默认 `refresh=False`，读取客户端已有缓存；这仍使用原生接口，并非磁盘直读。显式 `refresh=True` 才请求更新，结果应检查来源与刷新状态。

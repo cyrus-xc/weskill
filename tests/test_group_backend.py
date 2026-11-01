@@ -105,6 +105,14 @@ class GroupBackendTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
         self.assertEqual(peak, 1)
 
+    def test_group_reads_do_not_refresh_by_default(self):
+        backend=StandinBackend(self.directory)
+        backend.get_group_members(GROUP)
+        backend.get_group_info(GROUP)
+        reads=[parameters for mode,parameters in backend.calls if mode=='group']
+        self.assertEqual(len(reads),2)
+        self.assertTrue(all(parameters['refresh'] is False for parameters in reads))
+
     def test_invitation_confirmation_wire_and_shared_key(self):
         self.backend.set_group_invitation_confirmation(GROUP, True, 'approval-on')
         self.backend.set_group_invitation_confirmation(GROUP, False, 'approval-off')

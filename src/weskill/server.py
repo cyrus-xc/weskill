@@ -13,6 +13,7 @@ from mcp.types import ToolAnnotations
 
 from .capabilities import capability_report
 from .identity import inspect_identity
+from .targets import target_for_digest, X86_CAPABILITIES
 
 
 def create_server(client_path: Path, backend: Any = None) -> FastMCP:
@@ -37,11 +38,17 @@ def create_server(client_path: Path, backend: Any = None) -> FastMCP:
     @server.tool(annotations=readonly)
     def get_capabilities() -> dict[str, Any]:
         """Return verified/experimental/planned features and the tools available in this session."""
-        report = capability_report()
+        try:
+            identity = inspect_identity(client_path)
+            target = target_for_digest(identity['sha256'])
+            compatible = identity['compatibility']['native']['status'] == 'supported'
+        except ValueError:
+            target, compatible = None, False
+        report = capability_report(target)
         if backend is not None:
             report["stage"] = "experimental_hooks"
-            report["available_tools"].extend(["ensure_service", "get_service_status", "stop_service",
-                                              "search_contacts", "get_messages", "get_events", "send_text_message", "send_image", "send_file",
+            report["available_tools"].extend(["ensure_service", "get_service_status", "stop_service", "get_runtime_settings", "configure_runtime", "cleanup_logs",
+                                              "search_contacts", "get_messages", "send_text_message", "send_image", "send_file",
                 "get_group_members", "get_group_info", "create_group", "invite_group_members",
                 "send_group_mention", "set_group_announcement", "pin_group_message",
                 "set_group_invitation_confirmation", "remove_group_members",
@@ -56,7 +63,8 @@ def create_server(client_path: Path, backend: Any = None) -> FastMCP:
                                          "business_agents": "release_after_native_task_idle_and_callback_destroy",
                                          "pending_agents": "retain_until_proven_finished; recheck_on_next_request"}
             report["history_policy"] = {"default_limit": 20, "max_limit": None,
-                                        "all_records": "limit=0 or null", "include_xml": "caller_selected"}
+                                        "all_records": "limit=0 or null", "include_xml": "caller_selected",
+                                        "source": "local_database", "available": True, "native_fallback": False}
             report["send_success_policy"] = "client_success; no history verification"
             report["recipient_policy"] = {"allowlist_required": False,
                                           "target": "explicit_contact_or_group_id"}
@@ -65,6 +73,12 @@ def create_server(client_path: Path, backend: Any = None) -> FastMCP:
                        "create_group", "invite_group_members", "mention_group_member", "send_group_announcement",
                        "edit_group_announcement", "pin_group_message", "group_invitation_confirmation",
                        "remove_group_members", "get_friend_info", "set_contact_remark", "list_friend_requests", "search_new_contact", "add_friend", "accept_friend_request", "send_emoji", "list_saved_stickers", "search_stickers", "send_custom_sticker", "read_moments", "publish_moments"}
+            if not compatible:
+                enabled = set()
+            elif target['architecture'] == 'x86_64':
+                enabled &= X86_CAPABILITIES
+            report['business_operations_available'] = bool(enabled)
+            report['history_policy']['available'] = 'get_messages' in enabled
             for operation in report["capabilities"]:
                 if operation["id"] in enabled:
                     operation["execution_available"] = True
@@ -73,6 +87,31 @@ def create_server(client_path: Path, backend: Any = None) -> FastMCP:
         return report
 
     if backend is not None:
+        @server.tool(annotations=readonly)
+        def get_runtime_settings() -> dict[str, Any]:
+            """Read the per-user queue and log policy, without starting or attaching WeChat."""
+            from .runtime_settings import read_settings
+            return read_settings()
+
+        @server.tool(annotations=ToolAnnotations(
+            readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False
+        ))
+        def configure_runtime(cooldown_min_seconds: float = 1.0, cooldown_max_seconds: float = 3.0,
+                              requests_per_minute: int = 20, log_retention_days: int = 7) -> dict[str, Any]:
+            """Save the shared per-user native queue policy. Zero quota disables quota; zero cooldown disables delay. Applies to subsequent operations without resetting counters or starting WeChat."""
+            from .runtime_settings import save_settings
+            return save_settings(dict(cooldown_min_seconds=cooldown_min_seconds,
+                cooldown_max_seconds=cooldown_max_seconds, requests_per_minute=requests_per_minute,
+                log_retention_days=log_retention_days))
+
+        @server.tool(annotations=ToolAnnotations(
+            readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False
+        ))
+        def cleanup_logs() -> dict[str, Any]:
+            """Delete expired local request diagnostics only. Keep chat data, action/idempotency ledgers and research. Does not start or call WeChat."""
+            from .runtime_settings import cleanup_logs as cleanup
+            return cleanup(backend.state_dir)
+
         @server.tool(annotations=ToolAnnotations(
             readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False
         ))
@@ -92,14 +131,6 @@ def create_server(client_path: Path, backend: Any = None) -> FastMCP:
             """Stop the shared service if idle; refuse while an operation or native drain is active."""
             return backend.stop_service()
 
-        from .events import EventFeed
-        events = EventFeed(backend, getattr(backend, "state_dir", Path.home() / ".local/share/weskill/state/operations").parent / "events")
-
-        @server.tool(annotations=readonly)
-        def get_events(account_id: str, cursor: int = 0, limit: int | None = 100, resume: bool = False) -> dict[str, Any]:
-            """Read scheduled native pull events. Contact scans run at most every 15 seconds and friend-request scans every 60 seconds; repeated calls reuse durable snapshots. First call baselines without reading full history or sending. All native operation submissions share 20 requests per rolling 60 seconds, including history pages. A native error pauses collection across restarts; resume=True explicitly resumes after the user has handled the client issue. Honor status and next_poll_seconds. Cursor survives restart; 0/null limit returns all queued events. account_id is caller-confirmed. This is not native push; deleted records may be missed."""
-            return events.read(account_id, cursor, limit, resume=resume)
-
         @server.tool(annotations=ToolAnnotations(
             readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
         ))
@@ -112,7 +143,7 @@ def create_server(client_path: Path, backend: Any = None) -> FastMCP:
             readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
         ))
         def get_messages(chat_ids: list[str], limit: int | None = 20, include_xml: bool = False) -> dict[str, Any]:
-            """Read local history, default 20 per chat. Set any positive count, or 0/null for all. include_xml returns raw XML."""
+            """Read selected local encrypted database/WAL history, default 20 per chat; 0/null=all. First use reads the logged-in account password from process memory, then caches it only in RAM. No native interface, service startup or network query."""
             return backend.get_messages(chat_ids, limit, include_xml)
 
         @server.tool(annotations=ToolAnnotations(
@@ -219,13 +250,13 @@ def create_server(client_path: Path, backend: Any = None) -> FastMCP:
             return backend.remove_group_members(group_id, member_ids, idempotency_key)
 
         @server.tool(annotations=group_read)
-        def get_group_members(group_id: str, refresh: bool = True) -> dict[str, Any]:
+        def get_group_members(group_id: str, refresh: bool = False) -> dict[str, Any]:
             """Read all group members, roles, nicknames and available contact profiles. Refresh controls the native member list; profiles come from local contact records. Inspect profiles_status and missing records."""
             return backend.get_group_members(group_id, refresh)
 
         @server.tool(annotations=group_read)
-        def get_group_info(group_id: str, refresh: bool = True) -> dict[str, Any]:
-            """Read group announcement, XML and invitation-confirmation state. Requests native refresh by default; inspect source/refresh_complete. Confirmation state follows the native contact cache."""
+        def get_group_info(group_id: str, refresh: bool = False) -> dict[str, Any]:
+            """Read group announcement, XML and invitation-confirmation state. Reads existing native cache by default; refresh=True explicitly requests an update. Inspect source/refresh_complete. Confirmation state follows the native contact cache."""
             return backend.get_group_info(group_id, refresh)
 
         @server.tool(annotations=group_write)

@@ -4,11 +4,11 @@
 const emojiState={prepared:false,invoked:false,completed:false,destroyed:false,
  invocationCount:0,completionCount:0,errors:[]};
 const emojiKeep={strings:[],shared:[]};
-function emojiValidate(offset,words){const p=emojiKeep.main.base.add(offset);words.forEach((w,i)=>{if(p.add(i*4).readU32()!==w)throw new Error('Sticker entry mismatch at '+offset.toString(16));});return p;}
-function emojiNative(offset,ret,args){return new NativeFunction(emojiKeep.main.base.add(offset),ret,args);}
+function emojiValidate(offset,words){return nativeValidate(offset,words);}
+function emojiNative(offset,ret,args){return new NativeFunction(nativeAddress(offset),ret,args);}
 function emojiRead(p){if(p.isNull())throw new Error('Missing native sticker string');const flag=p.readU8(),n=(flag&1)?p.add(8).readU64().toNumber():flag>>>1;if(!(flag&1)&&n>22)throw new Error('Invalid native sticker short string');if(!Number.isSafeInteger(n)||n<0)throw new Error('Invalid native sticker string length');return n?((flag&1)?p.add(16).readPointer():p.add(1)).readUtf8String(n):'';}
 function emojiString(value){const p=Memory.alloc(24),data=Memory.allocUtf8String(value),n=unescape(encodeURIComponent(value)).length;p.writeByteArray(new Uint8Array(24));if(n<=22){p.writeU8(n*2);p.add(1).writeUtf8String(value);}else{p.writeU64(uint64(Math.ceil((n+1)/16)*16).or(1));p.add(8).writeU64(n);p.add(16).writePointer(data);}emojiKeep.strings.push(p,data);return p;}
-function emojiSret(offset,out,args=[]){const values=args.slice();while(values.length<4)values.push(ptr(0));emojiKeep.sret(...values,out,emojiKeep.main.base.add(offset));}
+function emojiSret(offset,out,args=[]){const values=args.slice();while(values.length<4)values.push(ptr(0));emojiKeep.sret(...values,out,nativeAddress(offset));}
 function emojiShared(offset,args=[]){const out=Memory.alloc(16);out.writeByteArray(new Uint8Array(16));emojiSret(offset,out,args);emojiKeep.shared.push(out);return out.readPointer();}
 function emojiService(){const context=emojiShared(0x5eee0b4);if(context.isNull())throw new Error('No logged-in context');const session=emojiShared(0x602cd40,[context]);if(session.isNull())throw new Error('No logged-in session');const service=emojiShared(0x603c614,[session]);if(service.isNull())throw new Error('No native sticker service');return service;}
 
@@ -75,7 +75,8 @@ function emojiSend(parameters){
  const messageShared=Memory.alloc(16);messageShared.writeByteArray(new Uint8Array(16));
  emojiSret(0x48e3ac4,messageShared);emojiKeep.shared.push(messageShared);
  const message=messageShared.readPointer();if(message.isNull())throw new Error('Native sticker message factory failed');
- emojiSret(0x455b6c4,message.add(0x5c8),[ptr(0),selected]);
+ if(nativeTarget.frida_arch==='arm64')emojiSret(0x455b6c4,message.add(0x5c8),[ptr(0),selected]);
+ else{if(!message.add(0x5c8).readPointer().isNull()||!message.add(0x5d0).readPointer().isNull())throw new Error('Expected empty sticker ownership slot');emojiNative(0x455b6c4,'void',['pointer','pointer','pointer'])(ptr(0),message.add(0x5c8),selected);}
  if(searchData)emojiSret(0x455b6c4,message.add(0x5d8),[ptr(0),searchData.image]);
  message.add(0xe4).writeU32(47);
  emojiNative(0x449cf38,'void',['pointer','pointer'])(message.add(0x90),emojiString(parameters.recipient_id));
@@ -96,12 +97,14 @@ function emojiSend(parameters){
 }
 rpc.exports={prepare(expectedTid,parameters){
  if(emojiState.prepared)throw new Error('Sticker send already prepared');
- if(Process.arch!=='arm64'||Process.pointerSize!==8||!Number.isInteger(expectedTid)||expectedTid<=0)throw new Error('Expected ARM64 executor TID');
+ if(Process.arch!==nativeTarget.frida_arch||Process.pointerSize!==8||!Number.isInteger(expectedTid)||expectedTid<=0)throw new Error('Expected target executor TID');
  if(!parameters||!['saved','search'].includes(parameters.source))throw new Error('Expected selected sticker source');
  for(const name of ['recipient_id','sticker_id'])if(typeof parameters[name]!=='string'||!parameters[name]||parameters[name].includes('\0'))throw new Error('Expected '+name);
  if(parameters.source==='search'&&(typeof parameters.keyword!=='string'||!parameters.keyword||parameters.keyword.includes('\0')))throw new Error('Expected original sticker search keyword');
  if(parameters.native_cursor!==undefined&&(!Number.isSafeInteger(parameters.native_cursor)||parameters.native_cursor<0||parameters.native_cursor>0xffffffff))throw new Error('Expected native search cursor');
  emojiKeep.main=Process.getModuleByName('wechat');
+ if(nativeTarget.frida_arch!=='arm64'&&parameters.source!=='saved')throw new Error('x86 sticker search sending is not ported');
+ if(nativeTarget.frida_arch==='arm64'){
  emojiValidate(0x6566840,[0xd101c3ff,0xa9047bfd,0xf9002bf5,0xa9064ff4]);
  emojiValidate(0x6636244,[0xd10143ff,0xa9037bfd,0xf90023f3,0x9100c3fd]);
  if(!emojiKeep.main.base.add(0xa444208).readPointer().equals(emojiKeep.main.base.add(0xa0f4800)))throw new Error('Native DataInfo shared control block mismatch');
@@ -110,8 +113,8 @@ rpc.exports={prepare(expectedTid,parameters){
  emojiValidate(0x6305730,[0xd100c3ff,0xa9017bfd,0xf90013f3,0x910043fd]);
  emojiValidate(0x603c2a4,[0xd101c3ff,0xa9057bfd,0xa9064ff4,0x910143fd]);
  emojiValidate(0x63064b0,[0xa9be7bfd,0xa9014ff4,0x910003fd,0xf9401413]);
- const helper=bridgeKeepalive.module.enumerateSymbols().find(s=>s.name==='rh_post_x8');if(!helper||helper.address.readU32()!==0xaa0403e8||helper.address.add(4).readU32()!==0xd61f00a0)throw new Error('Native sticker sret bridge unavailable');
- emojiKeep.sret=new NativeFunction(helper.address,'void',Array(6).fill('pointer'));emojiKeep.release=emojiNative(0x735c25c,'void',['pointer']);
+ }else{[0x5eee0b4,0x602cd40,0x603c614,0x6565fdc,0x735c25c,0x48e3ac4,0x455b6c4,0x603c2a4,0x449cf38,0x6305730,0x63064b0].forEach(x=>nativeValidate(x,[]));}
+ emojiKeep.sret=nativeSretBridge();emojiKeep.release=emojiNative(0x735c25c,'void',['pointer']);
  emojiKeep.task=new NativeCallback(()=>{if(emojiState.invoked)return;emojiState.invoked=true;emojiState.invocationCount++;
   try{if(Process.getCurrentThreadId()!==expectedTid)throw new Error('Unexpected sticker executor thread');const result=emojiSend(parameters);emojiState.completionCount++;send({kind:'emoji_send_result',result,error:''});}
   catch(error){emojiState.handled_error=String(error);emojiState.completionCount++;send({kind:'emoji_send_result',result:{success:false,not_submitted:!emojiKeep.submitted,submission_unknown:!!emojiKeep.submitted,confirmation:emojiKeep.submitted?'unknown':'not_submitted',error_message:String(error)},error:''});}

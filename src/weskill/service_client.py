@@ -127,7 +127,8 @@ class ServiceBackend:
                                                'groups_only': groups_only, 'sort_by_time': sort_by_time})
 
     def get_messages(self, chat_ids, limit=20, include_xml=False):
-        return self._call('get_messages', {'chat_ids': chat_ids, 'limit': limit, 'include_xml': include_xml})
+        from .local_history import read_history
+        return read_history(chat_ids,limit,include_xml)
 
     def send_text(self, recipient_id, text, idempotency_key):
         return self._call('send_text', {'recipient': recipient_id, 'text': text,
@@ -181,10 +182,10 @@ class ServiceBackend:
         return self._call('set_contact_remark', {'contact_id': contact_id, 'remark': remark,
                                               'idempotency_key': idempotency_key})
 
-    def get_group_members(self, group_id, refresh=True):
+    def get_group_members(self, group_id, refresh=False):
         return self._call('get_group_members', {'group_id': group_id, 'refresh': refresh})
 
-    def get_group_info(self, group_id, refresh=True):
+    def get_group_info(self, group_id, refresh=False):
         return self._call('get_group_info', {'group_id': group_id, 'refresh': refresh})
 
     def create_group(self, member_ids, name, idempotency_key):

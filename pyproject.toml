@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
-dependencies = ["mcp>=1.28,<2", "pyelftools>=0.33,<1", "Pillow>=11,<13"]
+dependencies = ["mcp>=1.28,<2", "pyelftools>=0.33,<1", "Pillow>=11,<13", "cryptography>=44,<48", "zstandard>=0.23,<1"]
 
 [project.urls]
 Repository = "https://github.com/cyrus-xc/weskill"

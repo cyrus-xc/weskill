@@ -1,11 +1,11 @@
 'use strict';
 
-// One-shot native media-send preparation for the researched ARM64 build only.
+// One-shot native media-send preparation for the selected pinned build.
 // The parent verifies executable SHA-256/PID and runs taskAddress through its
 // native executor on the appropriate application thread. Loading this file or
 // calling prepare() never invokes the adapter. No timeout, retry or unload is
 // scheduled. Parent submits once and retains callbacks through client exit.
-const ADAPTER_OFFSET = 0x6c52988;
+const ADAPTER_OFFSET = nativeTarget.adapters.media;
 const mediaSendState = {
   prepared: false,
   attempted: false,
@@ -63,15 +63,15 @@ function makeFixedInput(text) {
 }
 
 function validateAdapter() {
-  if (Process.arch !== 'arm64' || Process.pointerSize !== 8) {
-    throw new Error('Expected 64-bit ARM64 process');
+  if (Process.arch !== nativeTarget.frida_arch || Process.pointerSize !== 8) {
+    throw new Error('Expected selected 64-bit client architecture');
   }
   const main = Process.getModuleByName('wechat');
   if (main.size <= ADAPTER_OFFSET + 16) throw new Error('Unexpected main module size');
   const entry = main.base.add(ADAPTER_OFFSET);
-  const expected = [0xd10343ff, 0xa9097bfd, 0xf90053f7, 0xa90b57f6];
+  const expected = nativeTarget.adapter_prologue.match(/../g).map(x => parseInt(x, 16));
   for (let i = 0; i < expected.length; i++) {
-    if (entry.add(i * 4).readU32() !== expected[i]) {
+    if (entry.add(i).readU8() !== expected[i]) {
       throw new Error('Media-send adapter prologue mismatch');
     }
   }

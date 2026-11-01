@@ -23,7 +23,7 @@ class NativeResources:
         if self.closed:
             raise RuntimeError('Native resources are closed')
         if self.bridge is None:
-            source = 'rpc.exports = {};\n' + files('weskill').joinpath('assets/executor_bridge.js').read_text()
+            source = 'const nativeTarget = ' + json.dumps(self.owner.target) + ';\nrpc.exports = {};\n' + files('weskill').joinpath('assets/executor_bridge.js').read_text()
             bridge = session.create_script(source)
             self.bridge = bridge
             self.owner._scripts.append(bridge)
@@ -41,6 +41,7 @@ class NativeResources:
 
     def create_agent(self, session, source):
         module = json.dumps(self.owner.shim_path.name)
+        source = 'const nativeTarget = ' + json.dumps(self.owner.target) + ';\n' + files('weskill').joinpath('assets/native_abi.js').read_text() + '\n' + source
         source = f'const bridgeKeepalive = {{module: Process.getModuleByName({module})}};\n' + source
         script = session.create_script(source)
         self.owner._scripts.append(script)

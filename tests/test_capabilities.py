@@ -11,13 +11,18 @@ class CapabilityEvidenceTests(unittest.TestCase):
         self.operations = {item['id']: item for item in self.report['capabilities']}
 
     def test_verified_core_operations_have_actual_native_evidence(self):
-        for name in ('list_contacts', 'list_groups', 'get_messages', 'send_private_text',
+        for name in ('list_contacts', 'list_groups', 'send_private_text',
                      'send_group_text', 'send_image', 'send_file'):
             with self.subTest(name=name):
                 operation = self.operations[name]
                 self.assertEqual(operation['status'], 'prototype_verified')
                 self.assertEqual(operation['evidence'][0]['kind'], 'native_runtime_verified')
                 self.assertNotIn('runtime_registered', [item['kind'] for item in operation['evidence']])
+
+    def test_local_history_evidence_is_distinct_from_native_calls(self):
+        evidence = self.operations['get_messages']['evidence'][0]
+        self.assertEqual(evidence['kind'], 'local_database_verified')
+        self.assertEqual(evidence['source'], 'docs/LOCAL_DATA.md')
 
     def test_user_reports_remain_distinct_from_native_validation(self):
         for name in ('add_friend', 'accept_friend_request'):

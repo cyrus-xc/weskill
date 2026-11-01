@@ -5,13 +5,9 @@ from typing import Any
 from . import __version__
 
 
-RESEARCH_TARGET = {
-    "version": "4.1.13.26",
-    "architecture": "aarch64",
-    "sha256": "71e22a172018bf250b7b70493382bf55024727144eb7f13cf9b312cdf02e5bbc",
-    "build_id": "67dcad7dc5ff4c67581b14a89385e3b3bfb4bbfd",
-    "observed_on": "2026-10-18",
-}
+from .targets import ARM64, public_target, X86_VERIFIED, X86_CAPABILITIES
+
+RESEARCH_TARGET = public_target(ARM64)
 
 # A seed is a recorded native name, not proof that the business operation works.
 # Actual validation is described separately below, including user-reported tests.
@@ -66,7 +62,9 @@ def _evidence(name: str, seed: str | None) -> list[dict[str, Any]]:
     if name in VERIFIED:
         source = "docs/FEATURES.md#验证范围"
         limitation = "Contact/group search and local history on the recorded build; no real-time subscription"
-        if name in {"send_private_text", "send_group_text"}:
+        if name == "get_messages":
+            limitation = "Read-only local database/WAL snapshots; password acquired once per active account/process and cached only in RAM; no native history fallback"
+        elif name in {"send_private_text", "send_group_text"}:
             limitation = "Private and ordinary-group text sends returned client_success on the recorded build"
         elif name in {"send_image", "send_file"}:
             limitation = "Private and ordinary-group PNG/text-file sends returned client_success; other formats are not individually verified"
@@ -85,24 +83,25 @@ def _evidence(name: str, seed: str | None) -> list[dict[str, Any]]:
         elif name in SOCIAL_VERIFIED:
             source = "docs/EMOJI.md"
             limitation = "System tokens, saved PNG and searched GIF native send/download verified; other sticker types are not individually verified"
-        return [{"kind": "native_runtime_verified", "source": source, "limitation": limitation}]
+        return [{"kind": "local_database_verified" if name == "get_messages" else "native_runtime_verified",
+                 "source": "docs/LOCAL_DATA.md" if name == "get_messages" else source, "limitation": limitation}]
     if seed:
         return [{"kind": "runtime_registered", "seed": seed, "source": "docs/FEATURES.md",
                  "limitation": "Recorded registration is not proof of parameters, permissions, or successful execution"}]
     return []
 
 
-def capability_report() -> dict[str, Any]:
-    return {
+def capability_report(target=ARM64) -> dict[str, Any]:
+    report = {
         "stage": "research_diagnostics",
         "toolbox_version": __version__,
         "transport": "stdio",
         "available_tools": ["get_client_identity", "get_capabilities"],
         "business_operations_available": False,
-        "research_target": dict(RESEARCH_TARGET),
+        "research_target": public_target(target) if target else None,
         "candidate_scope": "Recorded build and runtime capture only; not automatically matched to the configured client or current process",
         "status_definitions": {
-            "prototype_verified": "Native operation verified on the recorded build within its evidence limitations; this is not a current-session health check",
+            "prototype_verified": "Operation verified on the recorded build within its evidence limitations; this is not a current-session health check",
             "user_reported": "User reported successful real operation; not independently reproduced by the automated validation suite",
             "candidate_runtime": "Name observed in recorded runtime registry; no business invocation or success verified",
             "unverified": "No usable implementation verified",
@@ -124,3 +123,15 @@ def capability_report() -> dict[str, Any]:
             "ui_automation": False,
         },
     }
+
+    if target is None or target['architecture'] == 'x86_64':
+        for operation in report['capabilities']:
+            name = operation['id']
+            verified = target is not None and name in X86_VERIFIED
+            ported = target is not None and name in X86_CAPABILITIES
+            operation['status'] = 'prototype_verified' if verified else 'experimental' if ported else 'unverified'
+            operation['evidence'] = ([{'kind': 'local_database_verified' if name == 'get_messages' else 'native_runtime_verified',
+                'source': 'docs/X86_64.md',
+                'limitation': 'Pinned x86-64 build; Cyrus and the designated test group only. Profiles and group members: local cache, no remote refresh; x86 label names are not resolved. Stickers: saved source only; no online search. No friend-management or Moments qualification.'}] if verified else [])
+        report['status_definitions']['experimental'] = 'Ported shared path; not independently live-verified for this operation'
+    return report

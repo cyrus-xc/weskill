@@ -18,16 +18,11 @@ function groupString(value) {
   else {p.writeU64(uint64(bytes+1).or(1));p.add(8).writeU64(bytes);p.add(16).writePointer(data);}
   groupKeep.strings.push(data,p);return p;
 }
-function groupValidate(offset, expected) {
-  const p=groupKeep.main.base.add(offset);
-  for(let i=0;i<expected.length;i++) if(p.add(i*4).readU32()!==expected[i])
-    throw new Error('Group entry prologue mismatch at '+offset.toString(16));
-  return p;
-}
-function groupNative(offset,ret,args){return new NativeFunction(groupKeep.main.base.add(offset),ret,args);}
+function groupValidate(offset, expected) { return nativeValidate(offset, expected); }
+function groupNative(offset,ret,args){return new NativeFunction(nativeAddress(offset),ret,args);}
 function groupSret(offset,output,args=[]) {
   const values=args.slice();while(values.length<4)values.push(ptr(0));
-  groupKeep.sret(...values,output,groupKeep.main.base.add(offset));
+  groupKeep.sret(...values,output,nativeAddress(offset));
 }
 function groupShared(offset,args=[]) {
   const out=Memory.alloc(16);out.writeByteArray(new Uint8Array(16));
@@ -171,7 +166,7 @@ function groupSelfId() {
 }
 function groupNativeSubmit(offset,callback) {
   let codes=null;const tid=Process.getCurrentThreadId();
-  const handle=Interceptor.attach(groupKeep.main.base.add(offset),{
+  const handle=Interceptor.attach(nativeAddress(offset),{
     onEnter(args){if(Process.getCurrentThreadId()===tid)this.output=this.context.x8;},
     onLeave(retval){
       if(!this.output)return;
@@ -302,16 +297,13 @@ function groupDispatch(parameters) {
 rpc.exports={
   prepare(expectedTid,parameters) {
     if(groupState.prepared)throw new Error('Group task already prepared');
-    if(Process.arch!=='arm64'||!Number.isInteger(expectedTid)||expectedTid<=0)throw new Error('Expected ARM64 executor TID');
+    if(Process.arch!==nativeTarget.frida_arch||!Number.isInteger(expectedTid)||expectedTid<=0)throw new Error('Expected selected executor architecture');
     if(!['get_group_members','get_group_info','create_group','invite_group_members','remove_group_members','preview_group_announcement','set_group_announcement','preview_group_pin','pin_group_message','set_group_invitation_confirmation'].includes(parameters.operation))throw new Error('Unsupported group operation');
     groupKeep.main=Process.getModuleByName('wechat');
     groupKeep.strings=[];groupKeep.shared=[];
     groupValidate(0x5eee0b4,[0xd100c3ff,0xa9017bfd,0xf90013f3,0x910043fd]);
     groupValidate(0x7587a88,[0xa9ba7bfd,0xa9016ffc,0xa90267fa,0xa9035ff8]);
-    const symbols=bridgeKeepalive.module.enumerateSymbols();
-    const helper=symbols.find(s=>s.name==='rh_post_x8');
-    if(!helper||helper.address.readU32()!==0xaa0403e8||helper.address.add(4).readU32()!==0xd61f00a0)throw new Error('Native sret bridge unavailable');
-    groupKeep.sret=new NativeFunction(helper.address,'void',Array(6).fill('pointer'));
+    groupKeep.sret=nativeSretBridge();
     groupKeep.release=groupNative(0x735c25c,'void',['pointer']);
     groupKeep.task=new NativeCallback(userdata=>{
       if(groupState.invoked)return;
